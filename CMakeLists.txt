@@ -22,7 +22,23 @@ endif()
 # find dependencies
 find_package(ament_cmake REQUIRED)
 find_package(PkgConfig REQUIRED)
-pkg_check_modules(tinyxml REQUIRED tinyxml)
+# TinyXML 1 (the TiXml* API, used by 175 of Menge's sources) is resolved by pkg-config here, and
+# pkg-config is the wrong tool for it on a ROS workspace: tinyxml_vendor installs the library into
+# the workspace prefix without a .pc file, while a leftover tinyxml.pc from an old system package
+# can still be found and point at a library that no longer exists -- which is why this failed with
+#   ld: library 'tinyxml' not found
+# even though libtinyxml was installed a few directories away. Ask for the package first, then for
+# the library by path, and only fall back to pkg-config.
+find_package(tinyxml_vendor QUIET)
+find_library(TINYXML_LIBRARY NAMES tinyxml)
+find_path(TINYXML_INCLUDE_DIR NAMES tinyxml.h)
+if(TINYXML_LIBRARY AND TINYXML_INCLUDE_DIR)
+  set(tinyxml_LIBRARIES ${TINYXML_LIBRARY})          # absolute path, not a bare -ltinyxml
+  set(tinyxml_INCLUDE_DIRS ${TINYXML_INCLUDE_DIR})
+  message(STATUS "menge_vendor: tinyxml at ${TINYXML_LIBRARY}")
+else()
+  pkg_check_modules(tinyxml REQUIRED tinyxml)
+endif()
 
 set(MENGE_SRC_DIR ${CMAKE_SOURCE_DIR}/src/Menge)
 message("menge_source_dir " ${MENGE_SRC_DIR})
@@ -58,6 +74,15 @@ add_library(
 target_include_directories( menge_vendor PUBLIC ${tinyxml_INCLUDE_DIRS} )
 
 target_link_libraries ( menge_vendor PUBLIC dl PRIVATE ${tinyxml_LIBRARIES} )
+
+# Menge calls omp_set_lock/omp_unset_lock, and the OpenMP block above only ever put the flags on
+# CMAKE_EXE_LINKER_FLAGS_RELEASE -- so this shared library never linked the runtime and failed with
+#   Undefined symbols: _omp_set_lock, _omp_unset_lock
+# Apple clang needs libomp linked explicitly; the imported target carries both the flag and the
+# library, and does the right thing on GCC too.
+if(TARGET OpenMP::OpenMP_CXX)
+  target_link_libraries(menge_vendor PRIVATE OpenMP::OpenMP_CXX)
+endif()
 
 set_target_properties( menge_vendor PROPERTIES LINKER_LANGUAGE CXX )
 
